@@ -126,6 +126,10 @@ def summarize(short_name: str, model_id: str, rows: list[dict]) -> dict:
         vals = [r["cos_sim"] for r in rows if r["group"] == g]
         return float(np.mean(vals)), float(np.std(vals)), float(np.max(vals))
 
+    def jacc_mean(g: str) -> float | None:
+        vals = [r["tok_jaccard"] for r in rows if r["group"] == g and "tok_jaccard" in r]
+        return round(float(np.mean(vals)), 4) if vals else None
+
     dev_m, dev_s, dev_max = stats("devanagari_minimal")
     dev_cm, dev_cs, _ = stats("devanagari_control")
     num_m, num_s, num_max = stats("indian_numeric_minimal")
@@ -135,8 +139,10 @@ def summarize(short_name: str, model_id: str, rows: list[dict]) -> dict:
         "model_id": model_id,
         "dev_mean": round(dev_m, 4), "dev_std": round(dev_s, 4), "dev_max": round(dev_max, 4),
         "dev_ctrl": round(dev_cm, 4), "delta_dev": round(dev_m - dev_cm, 4),
+        "dev_jacc": jacc_mean("devanagari_minimal"),
         "num_mean": round(num_m, 4), "num_std": round(num_s, 4), "num_max": round(num_max, 4),
         "num_ctrl": round(num_cm, 4), "delta_num": round(num_m - num_cm, 4),
+        "num_jacc": jacc_mean("indian_numeric_minimal"),
         "rows": rows,
     }
 
@@ -170,20 +176,31 @@ def main() -> None:
     print(f"[run] clip-vit-b32 ({CLIP_MODEL_ID}) on {device} using {font_path} ...")
     results.append(eval_clip_vision(pairs, font_path, crop_dir, device))
 
-    print("\n=== SUMMARY (Cosine Similarity & Excess Collapse Over Same-Script Control) ===")
-    hdr = f"{'model':<14} {'dev_min':>8} {'dev_ctrl':>8} {'delta_d':>8} {'num_min':>8} {'num_ctrl':>8} {'delta_n':>8}"
+    print("\n=== SUMMARY (Cosine Similarity, Excess Collapse & Mean Tokenizer Jaccard) ===")
+    hdr = f"{'model':<14} {'dev_min':>8} {'dev_ctrl':>8} {'delta_d':>8} {'d_jacc':>7} {'num_min':>8} {'num_ctrl':>8} {'delta_n':>8} {'n_jacc':>7}"
     print(hdr)
     print("-" * len(hdr))
     dev_pass, num_pass = 0, 0
     for r in results:
+        dj = f"{r['dev_jacc']:.4f}" if r["dev_jacc"] is not None else "   n/a"
+        nj = f"{r['num_jacc']:.4f}" if r["num_jacc"] is not None else "   n/a"
         print(
-            f"{r['name']:<14} {r['dev_mean']:>8.4f} {r['dev_ctrl']:>8.4f} {r['delta_dev']:>+8.4f} "
-            f"{r['num_mean']:>8.4f} {r['num_ctrl']:>8.4f} {r['delta_num']:>+8.4f}"
+            f"{r['name']:<14} {r['dev_mean']:>8.4f} {r['dev_ctrl']:>8.4f} {r['delta_dev']:>+8.4f} {dj:>7} "
+            f"{r['num_mean']:>8.4f} {r['num_ctrl']:>8.4f} {r['delta_num']:>+8.4f} {nj:>7}"
         )
         if r["dev_mean"] >= 0.85 and r["delta_dev"] >= 0.15:
             dev_pass += 1
         if r["num_mean"] >= 0.85 and r["delta_num"] >= 0.15:
             num_pass += 1
+
+    print("\n=== MINIMAL-PAIR DIAGNOSTICS (Tokenizer Overlap vs. Cosine Collapse) ===")
+    for r in results:
+        if r["dev_jacc"] is None:
+            continue
+        print(f"[{r['name']}]")
+        for row in r["rows"]:
+            if row["group"] in ("devanagari_minimal", "indian_numeric_minimal"):
+                print(f"  {row['a']} <-> {row['b']} | cos={row['cos_sim']:.4f} | tok_jaccard={row['tok_jaccard']:.4f}")
 
     print("\n=== STEP 1 GATE READOUT ===")
     print(f"Devanagari collapse confirmed on {dev_pass}/{len(results)} encoders (threshold: mean>=0.85, delta>=0.15)")
